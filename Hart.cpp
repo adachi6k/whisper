@@ -2801,6 +2801,18 @@ Hart<URV>::processClintRead(uint64_t addr, unsigned size, uint64_t& val)
 {
   val = 0;
 
+  if ((size == 1 or size == 2) and
+      addr >= aclintMtimeStart_ and addr < aclintMtimeEnd_)
+    {
+      const uint64_t offset = addr - aclintMtimeStart_;
+      if ((addr & (size - 1)) == 0 and offset <= 8 - size)
+        {
+          const uint64_t mask = (uint64_t(1) << (size * 8)) - 1;
+          val = (getTime() >> (offset * 8)) & mask;
+        }
+      return;
+    }
+
   if (size != 4 and size != 8)
     return;    // Size must be 4 or 8.
 
@@ -13030,11 +13042,13 @@ Hart<URV>::doCsrWrite(const DecodedInst* di, CsrNumber csr, URV val,
   if (not checkCsrAccess(di, csr, true /* isWrite */))
     return;
 
-  // Make auto-increment happen before CSR write for minstret and cycle.
-  if (csr == CsrNumber::MINSTRET or csr == CsrNumber::MINSTRETH)
-    if (minstretEnabled())
-      minstret_++;
-  if (csr == CsrNumber::MCYCLE or csr == CsrNumber::MCYCLEH)
+  // A minstret write replaces retirement's increment. Pre-incrementing the
+  // full counter can also change the unwritten half on RV32.
+  const bool incMinstret = (csr == CsrNumber::MINSTRET or csr == CsrNumber::MINSTRETH) and
+                          minstretEnabled();
+  const bool incCycle = (csr == CsrNumber::MCYCLE or csr == CsrNumber::MCYCLEH) and
+                       mcycleEnabled();
+  if (incCycle)
     cycleCount_++;
 
   updatePerformanceCountersForCsr(*di);
@@ -13115,18 +13129,17 @@ Hart<URV>::doCsrWrite(const DecodedInst* di, CsrNumber csr, URV val,
 
   // Update CSR.
   auto lastVal = csRegs_.peek(csr);
-  csRegs_.write(csr, privMode_, val);
+  const bool written = csRegs_.write(csr, privMode_, val);
   postCsrUpdate(csr, val, lastVal);
 
   // Csr was written. If it was minstret, compensate for
   // auto-increment that will be done by run, runUntilAddress or
   // singleStep method.
-  if (csr == CsrNumber::MINSTRET or csr == CsrNumber::MINSTRETH)
-    if (minstretEnabled())
-      minstret_--;
+  if (incMinstret and written)
+    minstret_--;
 
   // Same for mcycle.
-  if (csr == CsrNumber::MCYCLE or csr == CsrNumber::MCYCLEH)
+  if (incCycle)
     cycleCount_--;
 }
 
